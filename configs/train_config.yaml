@@ -1,0 +1,57 @@
+# DualTalk Training Configuration
+# This configuration file contains all the hyperparameters and settings for training DualTalk model
+
+# Experiment settings
+experiment:
+  name: "dualtalk_training"
+  seed: 42
+  save_path: "output/dualtalk"
+  log_file: "training_log.txt"
+  tb_log_dir: "output/dualtalk/tb"
+
+# Data settings
+data:
+  data_root: "/home/caizhuoqiang/Data"
+  train_jsons:
+    - "dataset_jsons/seamless_small_debug.json"
+
+# Model settings
+model:
+  scale: "base"  # "large" or "base" for wav2vec2
+  blendshape_dim: 54  # 50 exp + 1 jaw + 3 neck
+  feature_dim: 256
+  period: 30
+
+# Training settings
+training:
+  max_epoch: 1000
+  last_train: 0
+  batch_size: 16
+  gradient_accumulation_steps: 1
+  lr: 0.00005
+  weight_decay: 0.0
+  fps: 30
+  audio_sr: 16000
+  segment_frames: 200
+  max_seq_len: 1800
+  num_workers: 8
+  grad_clip: 1.0
+  debug_stats: true
+  debug_interval: 100
+
+# Loss settings
+loss:
+  mse_loss: true
+
+# Device settings
+device: "cuda:0"  # GPU device to use
+
+# FLAME settings (for inference)
+flame:
+  flame_model_path: "/home/caizhuoqiang/Code/experiment/FlowTalker/flowtalker/models/assets/FLAME2020/generic_model.pkl"
+  flame_mask_path: "/home/caizhuoqiang/Code/experiment/FlowTalker/flowtalker/models/assets/FLAME2020/FLAME_masks.pkl"
+  flame_lmk_embedding_path: "/home/caizhuoqiang/Code/experiment/FlowTalker/flowtalker/models/assets/FLAME2020/landmark_embedding.npy"
+  n_shape: 100
+  n_exp: 50
+  n_tex: 50
+  tex_type: "BFM"

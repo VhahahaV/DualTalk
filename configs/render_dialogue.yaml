@@ -1,0 +1,21 @@
+logging:
+  startup_log: true
+
+data:
+  data_root:
+    - /home/caizhuoqiang/Data
+  data_jsons:
+    - dataset_jsons/splits/seamless_mini_test.json    
+
+render:
+  pred_root: /home/caizhuoqiang/Code/audio_driven_baseline/DualTalk/result/dualtalk
+  output_root: results/render_dualtalk
+  mode: dialogue
+  overwrite: false
+  size: [512, 512]
+  background: [1.0, 1.0, 1.0]
+  fps: 0  # 0 means auto detect
+  use_opengl: false
+  audio:
+    mix_weights: [1.0, 1.0]
+    mix_normalize: false

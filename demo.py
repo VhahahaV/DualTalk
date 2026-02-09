@@ -42,6 +42,35 @@ if platform.system() == "Linux":
 # export HF_ENDPOINT=https://hf-mirror.com
 # os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
 
+def _squeeze_param(arr):
+    arr = np.asarray(arr)
+    if arr.ndim == 3 and arr.shape[1] == 1:
+        arr = arr[:, 0, :]
+    return arr
+
+
+def _get_param(npz_data, keys):
+    for key in keys:
+        if key in npz_data:
+            return npz_data[key]
+    return None
+
+
+def _load_flame_params(npz_path):
+    params = np.load(npz_path)
+    shape = _get_param(params, ["shape_params", "shape"])
+    exp = _get_param(params, ["expression_params", "exp"])
+    pose = _get_param(params, ["pose_params", "pose"])
+    jaw = _get_param(params, ["jaw_params", "jaw"])
+    if exp is None or pose is None or jaw is None:
+        raise KeyError(f"Missing flame params in {npz_path}")
+
+    shape = _squeeze_param(shape) if shape is not None else None
+    exp = _squeeze_param(exp)
+    pose = _squeeze_param(pose)
+    jaw = _squeeze_param(jaw)
+    return shape, exp, pose, jaw
+
 def render_mesh_helper(mesh, t_center, rot=np.zeros(3), tex_img=None, z_offset=0, template_type: str = "flame", rgb_per_v = None):
     
 
@@ -299,18 +328,20 @@ def test(args, model):
     audio1_path = args.audio1_path
     audio2_path = args.audio2_path
     bs2_path = args.bs2_path
-    processor = Wav2Vec2Processor.from_pretrained("facebook/wav2vec2-large-960h-lv60-self")
-    speech_array, sampling_rate = librosa.load(audio1_path, sr=16000)
-    audio1 = np.squeeze(processor(speech_array, sampling_rate=16000).input_values)
+    model_name = "facebook/wav2vec2-large-960h-lv60-self" if args.scale == "large" else "facebook/wav2vec2-base-960h"
+    processor = Wav2Vec2Processor.from_pretrained(model_name)
+    speech_array, _ = librosa.load(audio1_path, sr=args.audio_sr)
+    audio1 = np.squeeze(processor(speech_array, sampling_rate=args.audio_sr).input_values)
     audio1 = torch.from_numpy(audio1).float().to(args.device)
     audio1 = audio1.unsqueeze(0)
-    speech_array, sampling_rate = librosa.load(audio2_path, sr=16000)
-    audio2 = np.squeeze(processor(speech_array, sampling_rate=16000).input_values)
+    speech_array, _ = librosa.load(audio2_path, sr=args.audio_sr)
+    audio2 = np.squeeze(processor(speech_array, sampling_rate=args.audio_sr).input_values)
     audio2 = torch.from_numpy(audio2).float().to(args.device)
     audio2 = audio2.unsqueeze(0)
-    exp2 = torch.from_numpy(np.load(bs2_path)['exp']).float().to(args.device)
-    jawpose2 = torch.from_numpy(np.load(bs2_path)['pose'][:,3:]).float().to(args.device)
-    neck2 = torch.from_numpy(np.load(bs2_path)['pose'][:,:3]).float().to(args.device)
+    _, exp2_np, pose2_np, jaw2_np = _load_flame_params(bs2_path)
+    exp2 = torch.from_numpy(exp2_np[:, :50]).float().to(args.device)
+    jawpose2 = torch.from_numpy(jaw2_np[:, :1]).float().to(args.device)
+    neck2 = torch.from_numpy(pose2_np[:, :3]).float().to(args.device)
     blendshape2 = torch.cat((exp2, jawpose2, neck2), dim=1).unsqueeze(0)
     #计算时间
     start_time = time.time()
@@ -331,11 +362,13 @@ def main():
     parser.add_argument("--audio1_path", type=str, default= "./demo/xkHwlcDSOjc_sub_video_109_000_speaker2.wav", help='path of the test data')
     parser.add_argument("--audio2_path", type=str, default= "./demo/xkHwlcDSOjc_sub_video_109_000_speaker1.wav", help='path of the test data')
     parser.add_argument("--bs2_path", type=str, default= "./demo/xkHwlcDSOjc_sub_video_109_000_speaker1.npz", help='path of the test data')
+    parser.add_argument("--fps", type=int, default=30, help="render fps")
+    parser.add_argument("--audio_sr", type=int, default=16000, help="wav2vec input sample rate (audio will be resampled)")
     parser.add_argument("--seed", type=int, default=6666, help='random seed')
     parser.add_argument("--scale",type=str, default="large",help="large or base")
-    parser.add_argument("--blendshape_dim", type=int, default=56, help='number of blendshapes:52')
+    parser.add_argument("--blendshape_dim", type=int, default=54, help="number of blendshapes: 50 exp + 1 jaw + 3 neck")
     parser.add_argument("--feature_dim", type=int, default=256, help='64 for vocaset; 128 for BIWI')
-    parser.add_argument("--period", type=int, default=25, help='period in PPE - 30 for vocaset; 25 for BIWI')
+    parser.add_argument("--period", type=int, default=30, help="period in PPE")
     parser.add_argument("--gradient_accumulation_steps", type=int, default=1, help='gradient accumulation')
     parser.add_argument("--device", type=str, default="cuda:0", help='cuda:0 or cuda:1')
     parser.add_argument("--save_path", type=str, default="./model/", help='path of the trained models')
@@ -353,23 +386,25 @@ def main():
     wav_path = args.audio2_path
     save_path = args.result_path
     data_name = args.audio2_path.split('/')[-1].replace('.wav', '')
-    data = np.load(npz_path)
-    shape = data["shape"][0,:]
-    shape = shape.reshape(1,-1)
-    exp = data["exp"]
+    shape_np, exp_np, pose_np, jaw_np = _load_flame_params(npz_path)
+    if shape_np is None:
+        raise ValueError(f"shape params missing in {npz_path}")
+    shape_100 = shape_np[0, :100]
+    shape = np.hstack((shape_100, np.zeros((200,), dtype=shape_100.dtype)))
+    shape = shape.reshape(1, -1)
+    exp = exp_np[:, :50]
     exp = savgol_filter(exp, 7, 3, axis=0)
-
-    shape = np.hstack((shape, np.zeros((shape.shape[0], 200))))
     shape = shape.repeat(exp.shape[0], axis=0)
-    shape = torch.from_numpy(shape).float().cuda()#.unsqueeze(0)
-    exp = np.hstack((exp, np.zeros((exp.shape[0], 50))))
-    exp = torch.from_numpy(exp).float().cuda()#.unsqueeze(0)
-    jaw = data["pose"][:,3:]
-    jaw = torch.from_numpy(jaw).float().cuda()#.unsqueeze(0)
+    shape = torch.from_numpy(shape).float().cuda()
+    exp = np.hstack((exp, np.zeros((exp.shape[0], 50), dtype=exp.dtype)))
+    exp = torch.from_numpy(exp).float().cuda()
+    jaw = jaw_np[:, :1]
+    jaw = np.concatenate([jaw, np.zeros((jaw.shape[0], 2), dtype=jaw.dtype)], axis=1)
+    jaw = torch.from_numpy(jaw).float().cuda()
     jaw = matrix_to_rotation_6d(axis_angle_to_matrix(jaw))
-    neck = data["pose"][:,:3]
+    neck = pose_np[:, :3]
     neck = savgol_filter(neck, 7, 3, axis=0)
-    neck = torch.from_numpy(neck).float().cuda()#.unsqueeze(0)
+    neck = torch.from_numpy(neck).float().cuda()
     neck = matrix_to_rotation_6d(axis_angle_to_matrix(neck))
     file_name1 = os.path.join(save_path, "{}".format(data_name)+"_render.mp4")
     vertices, _, _ = flame(
@@ -380,7 +415,7 @@ def main():
     jaw_pose_params=jaw,
     eyelid_params=None
     )
-    animate(vertices.cpu().numpy(), wav_path, file_name1, ply_path, fps=25, vertice_gt=None, use_tqdm=True, multi_process=True)
+    animate(vertices.cpu().numpy(), wav_path, file_name1, ply_path, fps=args.fps, vertice_gt=None, use_tqdm=True, multi_process=True)
 
     data_name = args.audio1_path.split('/')[-1].replace('.wav', '')
     prediction = np.load(os.path.join(args.result_path, "{}.npy".format(data_name)))
@@ -389,12 +424,11 @@ def main():
     exp = prediction[:, 0:50]
     exp = np.hstack((exp, np.zeros((exp.shape[0], 50))))
     exp = torch.from_numpy(exp).float().cuda()
-    jaw = prediction[:, 50:53]
-    # jaw = np.zeros((npy.shape[0], 3))
+    jaw = prediction[:, 50:51]
+    jaw = np.concatenate([jaw, np.zeros((jaw.shape[0], 2), dtype=jaw.dtype)], axis=1)
     jaw = torch.from_numpy(jaw).float().cuda()
     jaw = matrix_to_rotation_6d(axis_angle_to_matrix(jaw))
-    neck = prediction[:, 53:56]
-    # neck = np.zeros((npy.shape[0], 3))
+    neck = prediction[:, 51:54]
     neck = savgol_filter(neck, 7, 2, axis=0)
     neck = torch.from_numpy(neck).float().cuda()
     neck = matrix_to_rotation_6d(axis_angle_to_matrix(neck))
@@ -409,7 +443,7 @@ def main():
             jaw_pose_params=jaw,
             eyelid_params=None
         )
-    animate(vertices.cpu().numpy(), wav_path, file_name2, ply_path, fps=25, vertice_gt=None, use_tqdm=True, multi_process=True)
+    animate(vertices.cpu().numpy(), wav_path, file_name2, ply_path, fps=args.fps, vertice_gt=None, use_tqdm=True, multi_process=True)
     video1_path = file_name1
     video2_path = file_name2
     output_video = file_name2.replace("_render.mp4", ".mp4")

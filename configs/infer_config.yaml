@@ -1,0 +1,40 @@
+# DualTalk Inference Configuration
+# This configuration file contains all the settings for running inference with DualTalk model
+
+# Experiment settings
+experiment:
+  name: "dualtalk_inference"
+  result_path: "result/dualtalk"
+
+# Data settings
+data:
+  data_root: "/home/caizhuoqiang/Data"
+  test_jsons:
+    - "dataset_jsons/splits/seamless_mini_test.json"
+
+# Model settings
+model:
+  scale: "base"  # "large" or "base" for wav2vec2
+  blendshape_dim: 54  # 50 exp + 1 jaw + 3 neck 
+  feature_dim: 256
+  save_path: "output/dualtalk"  # Path to trained model weights
+  model_file: "model_400.pth"  # Name of the model checkpoint file
+
+# Inference settings
+inference:
+  fps: 30
+  audio_sr: 16000
+  segment_frames: 200
+  device: "cuda:0"  # Use GPU for inference
+  num_workers: 8
+  debug_stats: true
+
+# FLAME settings (for vertex generation)
+flame:
+  flame_model_path: "/home/caizhuoqiang/Code/experiment/FlowTalker/flowtalker/models/assets/FLAME2020/generic_model.pkl"
+  flame_mask_path: "/home/caizhuoqiang/Code/experiment/FlowTalker/flowtalker/models/assets/FLAME2020/FLAME_masks.pkl"
+  flame_lmk_embedding_path: "/home/caizhuoqiang/Code/experiment/FlowTalker/flowtalker/models/assets/FLAME2020/landmark_embedding.npy"
+  n_shape: 100
+  n_exp: 50
+  n_tex: 50
+  tex_type: "BFM"

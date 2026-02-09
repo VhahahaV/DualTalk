@@ -419,7 +419,7 @@ def round_up_to_odd(f):
     return int(np.ceil(f) // 2 * 2 + 1)
 
 
-def images_to_video(path, fps=25, src='video', video_format='DIVX'):
+def images_to_video(path, fps=30, src='video', video_format='DIVX'):
     img_array = []
     for filename in tqdm(sorted(glob.glob(f'{path}/{src}/*.jpg'))):
         img = cv2.imread(filename)

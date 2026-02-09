@@ -36,6 +36,7 @@ from configs.config import parse_args, get_cfg_defaults, update_cfg
 from util import *
 import argparse
 import cv2
+from scipy.signal import savgol_filter
 
 import platform
 if platform.system() == "Linux":
@@ -289,94 +290,130 @@ def render_shape(vertices, faces=None, white=True,cameras=None):
     rendering = rendering.permute(0, 3, 1, 2).detach()
     return rendering[:, 0:3, :, :]
 
+def _resolve_path(data_root, rel_path):
+    if rel_path is None:
+        return None
+    if os.path.isabs(rel_path):
+        return rel_path
+    return os.path.join(data_root, rel_path)
 
-output_path = "./result_DualTalk/"
-audio_path = "./data/test/"
+
+def _load_json(json_path):
+    with open(json_path, 'r', encoding='utf-8') as f:
+        return json.load(f)
 
 
-for i in os.listdir(output_path):
-    if i.endswith(".npy"):
-        npy_path = os.path.join(output_path, i)
-        wav_path = os.path.join(audio_path, i.replace(".npy", ".wav"))
-        
-        file_name = npy_path.replace(".npy", "_render.mp4")
+def _squeeze_param(arr):
+    arr = np.asarray(arr)
+    if arr.ndim == 3 and arr.shape[1] == 1:
+        arr = arr[:, 0, :]
+    return arr
+
+
+def _get_param(npz_data, keys):
+    for key in keys:
+        if key in npz_data:
+            return npz_data[key]
+    return None
+
+
+def _load_shape_params(npz_path):
+    params = np.load(npz_path)
+    shape = _get_param(params, ["shape_params", "shape"])
+    if shape is None:
+        raise KeyError(f"Missing shape params in {npz_path}")
+    shape = _squeeze_param(shape)
+    shape_100 = shape[0, :100]
+    pad = 200 if shape_100.shape[0] >= 100 else max(0, 300 - shape_100.shape[0])
+    shape_300 = np.concatenate([shape_100, np.zeros((pad,), dtype=shape_100.dtype)], axis=0)
+    if shape_300.shape[0] < 300:
+        shape_300 = np.pad(shape_300, (0, 300 - shape_300.shape[0]), mode='constant')
+    return shape_300[:300]
+
+
+def _safe_savgol(seq, window=7, poly=2):
+    if seq.shape[0] < window:
+        return seq
+    return savgol_filter(seq, window, poly, axis=0)
+
+
+def _parse_pred_name(file_name):
+    base = os.path.splitext(os.path.basename(file_name))[0]
+    if "__" not in base:
+        return None, None
+    conv_id, speaker_id = base.split("__", 1)
+    return conv_id, speaker_id
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Render DualTalk predictions")
+    parser.add_argument("--data_root", type=str, default="/home/caizhuoqiang/Data", help="dataset root")
+    parser.add_argument("--data_json", type=str, default="dataset_jsons/seamless_mini.json", help="dataset json (relative to data_root unless absolute)")
+    parser.add_argument("--result_path", type=str, default="./result_DualTalk", help="prediction folder")
+    parser.add_argument("--ply_path", type=str, default="./render/flame/FLAME_sample.ply", help="template ply path")
+    parser.add_argument("--fps", type=int, default=30, help="render fps")
+    args = parser.parse_args()
+
+    json_path = _resolve_path(args.data_root, args.data_json)
+    dataset = _load_json(json_path)
+    meta_index = {}
+    for conv_id, conv_meta in dataset.items():
+        for speaker_id, meta in conv_meta.items():
+            meta_index[(conv_id, speaker_id)] = meta
+
+    os.makedirs(args.result_path, exist_ok=True)
+
+    for fname in os.listdir(args.result_path):
+        if not fname.endswith(".npy"):
+            continue
+        conv_id, speaker_id = _parse_pred_name(fname)
+        if conv_id is None:
+            print("skip", fname, "unexpected name")
+            continue
+        meta = meta_index.get((conv_id, speaker_id))
+        if meta is None:
+            print("skip", fname, "not found in dataset json")
+            continue
+
+        npy_path = os.path.join(args.result_path, fname)
+        pred = np.load(npy_path)
+        if pred.ndim == 1:
+            pred = pred.reshape(1, -1)
+        if pred.shape[1] < 54:
+            print("skip", fname, "unexpected blendshape dim", pred.shape[1])
+            continue
+
+        wav_path = _resolve_path(args.data_root, meta.get("audio_path"))
+        flame_path = _resolve_path(args.data_root, meta.get("flame_coeff_save_path"))
+        if wav_path is None or flame_path is None:
+            print("skip", fname, "missing audio or flame path")
+            continue
+        if not (os.path.exists(wav_path) and os.path.exists(flame_path)):
+            print("skip", fname, "missing files on disk")
+            continue
+
+        file_name = os.path.join(args.result_path, f"{conv_id}__{speaker_id}_render.mp4")
         if os.path.exists(file_name):
             print("skip", file_name)
-            # continue
-        npy = np.load(npy_path)
-        exp = npy[:, 0:50]
-        exp = np.hstack((exp, np.zeros((exp.shape[0], 50))))
+            continue
+
+        shape_300 = _load_shape_params(flame_path)
+        num_frames = pred.shape[0]
+        shape_params = torch.from_numpy(shape_300).float().cuda().unsqueeze(0).repeat(num_frames, 1)
+
+        exp = pred[:, :50]
+        exp = np.hstack((exp, np.zeros((exp.shape[0], 50), dtype=exp.dtype)))
+        jaw_1d = pred[:, 50:51]
+        jaw = np.concatenate([jaw_1d, np.zeros((jaw_1d.shape[0], 2), dtype=jaw_1d.dtype)], axis=1)
+        neck = _safe_savgol(pred[:, 51:54], 7, 2)
+
         exp = torch.from_numpy(exp).float().cuda()
-        jaw = npy[:, 50:53]
-        # jaw = np.zeros((npy.shape[0], 3))
         jaw = torch.from_numpy(jaw).float().cuda()
         jaw = matrix_to_rotation_6d(axis_angle_to_matrix(jaw))
-        neck = npy[:, 53:56]
-        # neck = np.zeros((npy.shape[0], 3))
-        from scipy.signal import savgol_filter
-        neck = savgol_filter(neck, 7, 2, axis=0)
         neck = torch.from_numpy(neck).float().cuda()
         neck = matrix_to_rotation_6d(axis_angle_to_matrix(neck))
-        gt_param = np.load(os.path.join(audio_path, i.replace(".npy", ".npz")))
-        shape = gt_param["shape"]
-        shape = torch.from_numpy(shape).float().cuda()
-        shape = shape[0, :].unsqueeze(0)
-        shape = torch.cat((shape, torch.zeros(1, 200).cuda()), dim=1)
-        shape_params = shape.repeat(exp.shape[0], 1)
-
 
         vertices, _, _ = flame(
-            # cameras=torch.inverse(cameras.R),
-            # shape_params=None,
-            shape_params=shape_params,
-            expression_params=exp,
-            # neck_pose_params=None,
-            neck_pose_params=neck,
-            eye_pose_params=None,
-            jaw_pose_params=jaw,
-            eyelid_params=None
-        )
-        exp = torch.zeros_like(exp)
-
-        animate(vertices.cpu().numpy(), wav_path, file_name, "./render/flame/FLAME_sample.ply", fps=25, vertice_gt=None, use_tqdm=True, multi_process=True)
-
-
-
-
-        if i.endswith("speaker1.npy"):
-            npy_path = os.path.join(output_path, i.replace("speaker1", "speaker2"))
-            wav_path = os.path.join(audio_path, i.replace("speaker1.npy", "speaker2.wav"))
-            file_name = npy_path.replace(".npy", "_render.mp4")
-            gt_param = np.load(os.path.join(audio_path, i.replace("speaker1.npy", "speaker2.npz")))
-
-        else:
-            npy_path = os.path.join(output_path, i.replace("speaker2", "speaker1"))
-            wav_path = os.path.join(audio_path, i.replace("speaker2.npy", "speaker1.wav"))
-            file_name = npy_path.replace(".npy", "_render.mp4")
-            gt_param = np.load(os.path.join(audio_path, i.replace("speaker2.npy", "speaker1.npz")))
-        npy = np.load(npy_path)
-        exp = npy[:, 0:50]
-        exp = np.hstack((exp, np.zeros((exp.shape[0], 50))))
-        exp = torch.from_numpy(exp).float().cuda()
-        jaw = npy[:, 50:53]
-        # jaw = np.zeros((npy.shape[0], 3))
-        jaw = torch.from_numpy(jaw).float().cuda()
-        jaw = matrix_to_rotation_6d(axis_angle_to_matrix(jaw))
-        neck = npy[:, 53:56]
-        # neck = np.zeros((npy.shape[0], 3))
-        from scipy.signal import savgol_filter
-        neck = savgol_filter(neck, 7, 2, axis=0)
-        neck = torch.from_numpy(neck).float().cuda()
-        neck = matrix_to_rotation_6d(axis_angle_to_matrix(neck))
-        shape = gt_param["shape"]
-        shape = torch.from_numpy(shape).float().cuda()
-        shape = shape[0, :].unsqueeze(0)
-        shape = torch.cat((shape, torch.zeros(1, 200).cuda()), dim=1)
-        shape_params = shape.repeat(exp.shape[0], 1)
-
-        vertices, _, _ = flame(
-            # cameras=torch.inverse(cameras.R),
-            # shape_params=None,
             shape_params=shape_params,
             expression_params=exp,
             neck_pose_params=neck,
@@ -384,5 +421,9 @@ for i in os.listdir(output_path):
             jaw_pose_params=jaw,
             eyelid_params=None
         )
-        # print(vertices.shape)
-        animate(vertices.cpu().numpy(), wav_path, file_name, "./render/flame/FLAME_sample.ply", fps=25, vertice_gt=None, use_tqdm=True, multi_process=True)
+
+        animate(vertices.cpu().numpy(), wav_path, file_name, args.ply_path, fps=args.fps, vertice_gt=None, use_tqdm=True, multi_process=True)
+
+
+if __name__ == "__main__":
+    main()
